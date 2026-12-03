@@ -36,7 +36,7 @@ public class LoanService {
         loan.setReaderEmail(req.readerEmail().trim().toLowerCase());
         LocalDate today = LocalDate.now();
         loan.setBorrowedAt(today);
-        loan.setDueDate(today.plusWeeks(LOAN_DAYS));
+        loan.setDueDate(today.plusDays(LOAN_DAYS));
         return LoanResponse.from(loanRepository.save(loan));
     }
 
