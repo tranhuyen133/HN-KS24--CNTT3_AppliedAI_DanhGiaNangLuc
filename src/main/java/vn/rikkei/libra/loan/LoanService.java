@@ -1,11 +1,14 @@
 package vn.rikkei.libra.loan;
 
 import java.time.LocalDate;
+import java.util.List;
+import java.util.Set;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import vn.rikkei.libra.book.Book;
 import vn.rikkei.libra.book.BookRepository;
+import vn.rikkei.libra.common.BadRequestException;
 import vn.rikkei.libra.common.BusinessException;
 import vn.rikkei.libra.common.ResourceNotFoundException;
 
@@ -18,6 +21,7 @@ public class LoanService {
     /** Mỗi lần gia hạn cộng thêm 7 ngày, tối đa 2 lần. */
     public static final int RENEW_DAYS = 7;
     public static final int MAX_RENEW_COUNT = 2;
+    private static final Set<String> VALID_STATUSES = Set.of("ACTIVE", "OVERDUE", "RETURNED");
 
     private final LoanRepository loanRepository;
     private final BookRepository bookRepository;
@@ -71,5 +75,23 @@ public class LoanService {
         loan.setDueDate(loan.getDueDate().plusDays(RENEW_DAYS));
         loan.setRenewCount(renewCount + 1);
         return LoanResponse.from(loan);
+    }
+
+    @Transactional(readOnly = true)
+    public List<ReaderLoanResponse> getReaderLoans(String email, String status) {
+        String statusFilter = null;
+        if (status != null && !status.isBlank()) {
+            statusFilter = status.trim().toUpperCase();
+            if (!VALID_STATUSES.contains(statusFilter)) {
+                throw new BadRequestException("status chỉ nhận ACTIVE, OVERDUE hoặc RETURNED");
+            }
+        }
+        String normalizedEmail = email == null ? "" : email.trim().toLowerCase();
+        LocalDate today = LocalDate.now();
+        String finalFilter = statusFilter;
+        return loanRepository.findByReaderEmailOrderByDueDateAscIdAsc(normalizedEmail).stream()
+                .map(loan -> ReaderLoanResponse.from(loan, today))
+                .filter(res -> finalFilter == null || res.status().equals(finalFilter))
+                .toList();
     }
 }
