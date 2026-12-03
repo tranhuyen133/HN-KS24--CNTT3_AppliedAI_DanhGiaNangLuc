@@ -3,12 +3,16 @@ package vn.rikkei.libra.ai;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
@@ -25,10 +29,18 @@ public class RecommendationService {
 
     private static final int DEFAULT_LIMIT = 3;
     private static final int MAX_ATTEMPTS = 2;
+    private static final Duration CACHE_TTL = Duration.ofMinutes(10);
+
+    private record CacheKey(String normalizedQuery, int limit) {
+    }
+
+    private record CacheEntry(List<RecommendationItem> items, String model, Instant expiresAt) {
+    }
 
     private final BookRepository bookRepository;
     private final LlmClient llmClient;
     private final ObjectMapper objectMapper;
+    private final ConcurrentHashMap<CacheKey, CacheEntry> cache = new ConcurrentHashMap<>();
 
     public RecommendationService(BookRepository bookRepository, LlmClient llmClient, ObjectMapper objectMapper) {
         this.bookRepository = bookRepository;
@@ -39,6 +51,15 @@ public class RecommendationService {
     public RecommendationResponse recommend(RecommendationRequest request) {
         String trimmedQuery = request.query().trim();
         int effectiveLimit = request.limit() == null ? DEFAULT_LIMIT : request.limit();
+        CacheKey cacheKey = new CacheKey(trimmedQuery.toLowerCase(Locale.ROOT), effectiveLimit);
+
+        CacheEntry cached = cache.get(cacheKey);
+        if (cached != null) {
+            if (Instant.now().isBefore(cached.expiresAt())) {
+                return new RecommendationResponse(trimmedQuery, cached.items(), cached.model());
+            }
+            cache.remove(cacheKey, cached);
+        }
 
         List<Book> availableBooks = bookRepository.findByAvailableCopiesGreaterThanOrderByIdAsc(0);
         Map<Long, Book> availableById = availableBooks.stream()
@@ -51,8 +72,11 @@ public class RecommendationService {
             String content = llmClient.extractMessageContent(rawResponse);
             JsonNode recommendations = parseRecommendationsArray(content);
             if (recommendations != null) {
-                List<RecommendationItem> items = buildItems(recommendations, availableById, effectiveLimit);
-                return new RecommendationResponse(trimmedQuery, items, llmClient.getModel());
+                List<RecommendationItem> items = List.copyOf(
+                        buildItems(recommendations, availableById, effectiveLimit));
+                String model = llmClient.getModel();
+                cache.put(cacheKey, new CacheEntry(items, model, Instant.now().plus(CACHE_TTL)));
+                return new RecommendationResponse(trimmedQuery, items, model);
             }
         }
 

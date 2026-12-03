@@ -27,6 +27,8 @@ public class LlmClient {
 
     private static final Logger log = LoggerFactory.getLogger(LlmClient.class);
     private static final double TEMPERATURE = 0.2;
+    private static final long MAX_RETRY_AFTER_MS = 3_000L;
+    private static final long DEFAULT_429_WAIT_MS = 200L;
 
     private final ObjectMapper objectMapper;
     private final String baseUrl;
@@ -75,16 +77,11 @@ public class LlmClient {
             throw unavailable();
         }
 
-        HttpResponse<String> response;
-        try {
-            response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
-            log.warn("Yêu cầu LLM bị gián đoạn");
-            throw unavailable();
-        } catch (IOException ex) {
-            log.warn("Không gọi được dịch vụ LLM: {}", ex.getClass().getSimpleName());
-            throw unavailable();
+        HttpResponse<String> response = sendOnce(request);
+        if (response.statusCode() == HttpStatus.TOO_MANY_REQUESTS.value()) {
+            long waitMs = resolveRetryAfterMs(response);
+            sleepQuietly(waitMs);
+            response = sendOnce(request);
         }
 
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
@@ -93,6 +90,47 @@ public class LlmClient {
         }
 
         return response.body();
+    }
+
+    private HttpResponse<String> sendOnce(HttpRequest request) {
+        try {
+            return httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            log.warn("Yêu cầu LLM bị gián đoạn");
+            throw unavailable();
+        } catch (IOException ex) {
+            log.warn("Không gọi được dịch vụ LLM: {}", ex.getClass().getSimpleName());
+            throw unavailable();
+        }
+    }
+
+    private static long resolveRetryAfterMs(HttpResponse<String> response) {
+        String header = response.headers().firstValue("Retry-After").orElse(null);
+        if (header == null || header.isBlank()) {
+            return DEFAULT_429_WAIT_MS;
+        }
+        try {
+            long seconds = Long.parseLong(header.trim());
+            if (seconds < 0) {
+                return DEFAULT_429_WAIT_MS;
+            }
+            return Math.min(seconds * 1_000L, MAX_RETRY_AFTER_MS);
+        } catch (NumberFormatException ex) {
+            return DEFAULT_429_WAIT_MS;
+        }
+    }
+
+    private static void sleepQuietly(long waitMs) {
+        if (waitMs <= 0) {
+            return;
+        }
+        try {
+            Thread.sleep(waitMs);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw unavailable();
+        }
     }
 
     /**
