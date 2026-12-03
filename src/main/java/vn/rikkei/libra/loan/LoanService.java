@@ -48,7 +48,7 @@ public class LoanService {
         }
         loan.setReturnedAt(LocalDate.now());
         Book book = loan.getBook();
-        book.setAvailableCopies(book.getAvailableCopies() - 1);
+        book.setAvailableCopies(book.getAvailableCopies() + 1);
         return LoanResponse.from(loan);
     }
 }
